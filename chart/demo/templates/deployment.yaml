@@ -19,6 +19,9 @@ spec:
     spec:
       securityContext:
         runAsNonRoot: true
+        # distroless "nonroot"; must be numeric for the kubelet to check runAsNonRoot
+        runAsUser: 65532
+        runAsGroup: 65532
       containers:
         - name: api
           image: {{ include "demo.image" . }}
