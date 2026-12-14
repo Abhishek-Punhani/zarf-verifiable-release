@@ -1,3 +1,4 @@
 zarf.gen.yaml
 /build/
 *.tar.zst
+/.work/

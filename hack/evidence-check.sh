@@ -13,8 +13,16 @@ api() { curl -fsS -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.
 echo "=== registry: what the image index contains"
 api "manifests/${DIGEST}" | jq -r '.manifests[] | "\(.digest)  \(.platform.os)/\(.platform.architecture)  \(.annotations["vnd.docker.reference.type"] // "image")"'
 
-echo "=== registry: OCI referrers of the image index (Referrers API)"
-api "referrers/${DIGEST}" | tee "$WORK/referrers.json" | jq -r '.manifests[]? | "\(.digest)  \(.artifactType)"'
+echo "=== registry: OCI referrers of the image index"
+# GHCR has no Referrers API (404), so clients use the OCI 1.1 fallback: an
+# index tagged sha256-<hex> that lists the referrers.
+if api "referrers/${DIGEST}" > "$WORK/referrers.json" 2>/dev/null; then
+  echo "(Referrers API)"
+else
+  echo "(Referrers API not available; reading fallback tag sha256-${DIGEST#sha256:})"
+  api "manifests/sha256-${DIGEST#sha256:}" > "$WORK/referrers.json"
+fi
+jq -r '.manifests[]? | "\(.digest)  \(.artifactType)"' "$WORK/referrers.json"
 
 echo "=== registry: tags (old cosign scheme would be sha256-<digest>.sig / .att)"
 api "tags/list" | jq -r '.tags[]'
@@ -31,5 +39,5 @@ done
 echo "=== package: top-level files"
 (cd "$WORK/pkg" && ls)
 echo "=== package: SBOM files"
-"$Z" tools archiver decompress "$WORK/pkg/sboms.tar" "$WORK/sboms" >/dev/null 2>&1 || true
-ls "$WORK/sboms" 2>/dev/null || true
+true
+ls "$WORK/pkg/sboms"

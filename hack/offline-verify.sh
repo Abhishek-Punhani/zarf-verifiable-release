@@ -30,7 +30,7 @@ echo "tlogs in fresh root: $(jq '.tlogs | length' "$KIT/trusted-root-fresh.json"
 
 echo "=== host: tampered package = one byte changed in the largest image blob (E6)"
 BLOB=$(find "$WORK/unpacked/images/blobs" -type f -exec ls -s {} + | sort -n | tail -1 | awk '{print $2}')
-printf 'X' | dd of="$BLOB" bs=1 seek=100 conv=notrunc 2>/dev/null
+chmod u+w "$BLOB" && printf 'X' | dd of="$BLOB" bs=1 seek=100 conv=notrunc 2>/dev/null
 (cd "$WORK/unpacked" && "$HOST_ZARF" tools archiver compress . "$KIT/tampered.tar.zst" >/dev/null)
 echo "changed: ${BLOB#"$WORK/unpacked/"}"
 
