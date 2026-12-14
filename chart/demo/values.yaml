@@ -1,0 +1,10 @@
+image:
+  repository: ghcr.io/abhishek-punhani/zarf-verifiable-release/api
+  # The release workflow writes the image index digest here. The chart deploys
+  # exactly that image; a tag is never used.
+  digest: ""
+
+replicaCount: 1
+
+service:
+  port: 8080

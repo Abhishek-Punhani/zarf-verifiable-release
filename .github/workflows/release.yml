@@ -1,0 +1,277 @@
+name: Release
+
+# Standalone release workflow (reference workflow 1).
+#
+# Push a tag vX.Y.Z and this workflow publishes:
+#   - the api image (multi-arch), keyless-signed, with SLSA build provenance
+#   - the Helm chart (OCI), keyless-signed, deploying the image by digest
+#   - one Zarf package per architecture, keyless-signed by this workflow,
+#     published to GHCR and attached to the GitHub Release
+#
+# Everything is signed here, in the tag-triggered workflow, so the signing
+# certificate names this file and the tag:
+#   https://github.com/<owner>/<repo>/.github/workflows/release.yml@refs/tags/vX.Y.Z
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  ZARF_VERSION: v1.1.0
+
+jobs:
+  prepare:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      registry: ${{ steps.v.outputs.registry }}
+    steps:
+      - id: v
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "::error::'$GITHUB_REF_NAME' is not a release tag (vX.Y.Z)"
+            exit 1
+          fi
+          # GHCR names must be lowercase.
+          REGISTRY="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "registry=$REGISTRY" >> "$GITHUB_OUTPUT"
+
+  image:
+    name: Build, sign and attest image
+    runs-on: ubuntu-latest
+    needs: prepare
+    permissions:
+      contents: read
+      packages: write
+      id-token: write      # keyless signing and provenance
+      attestations: write  # GitHub artifact attestations
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    env:
+      IMAGE: ${{ needs.prepare.outputs.registry }}/api
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: app
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: VERSION=${{ env.VERSION }}
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign image (keyless)
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "$IMAGE@$DIGEST"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+  chart:
+    name: Package, push and sign chart
+    runs-on: ubuntu-latest
+    needs: [prepare, image]
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    env:
+      REGISTRY: ${{ needs.prepare.outputs.registry }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      IMAGE_DIGEST: ${{ needs.image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      - name: Set version and image digest
+        run: |
+          set -euo pipefail
+          sed -i "s/^version:.*/version: ${VERSION}/; s/^appVersion:.*/appVersion: \"${VERSION}\"/" chart/demo/Chart.yaml
+          sed -i "s#^  repository:.*#  repository: ${REGISTRY}/api#; s#^  digest:.*#  digest: \"${IMAGE_DIGEST}\"#" chart/demo/values.yaml
+          helm template demo chart/demo | grep 'image:'
+
+      - name: Push chart
+        id: push
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          helm package chart/demo
+          printf '%s' "$TOKEN" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          OUT=$(helm push "demo-${VERSION}.tgz" "oci://${REGISTRY}/charts" 2>&1)
+          echo "$OUT"
+          DIGEST=$(printf '%s\n' "$OUT" | grep -oE 'sha256:[0-9a-f]{64}' | head -n1)
+          test -n "$DIGEST"
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Sign chart (keyless)
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "${REGISTRY}/charts/demo@${DIGEST}"
+
+  zarf:
+    name: Zarf package (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    needs: [prepare, image, chart]
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    env:
+      REGISTRY: ${{ needs.prepare.outputs.registry }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # zarf-dev/setup-zarf downloads the binary without checking it. Check it
+      # against the release's checksums.txt. That file is not signed either
+      # (zarf-dev/zarf#2704), so this only protects against a corrupt download.
+      - name: Install Zarf (checksum checked)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zarf" && cd "$RUNNER_TEMP/zarf"
+          gh release download "$ZARF_VERSION" --repo zarf-dev/zarf \
+            --pattern "zarf_${ZARF_VERSION}_Linux_amd64" --pattern checksums.txt
+          grep " zarf_${ZARF_VERSION}_Linux_amd64\$" checksums.txt | sha256sum -c -
+          install -m 0755 "zarf_${ZARF_VERSION}_Linux_amd64" /usr/local/bin/zarf
+          zarf version
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Render package definition
+        env:
+          CHART_DIGEST: ${{ needs.chart.outputs.digest }}
+          IMAGE_DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          zarf dev template \
+            --set VERSION="$VERSION" \
+            --set REGISTRY="$REGISTRY" \
+            --set CHART_DIGEST="$CHART_DIGEST" \
+            --set IMAGE_DIGEST="$IMAGE_DIGEST"
+          cat zarf.gen.yaml
+
+      - name: Create and sign package (keyless)
+        run: zarf package create zarf.gen.yaml -a "$ARCH" -o build --keyless --confirm
+
+      # Verify with the same identity consumers will use, before publishing.
+      - name: Verify package
+        run: |
+          zarf package verify "build/zarf-package-demo-${ARCH}-${VERSION}.tar.zst" \
+            --certificate-identity "https://github.com/${{ github.workflow_ref }}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+      - name: Publish package to GHCR
+        run: zarf package publish "build/zarf-package-demo-${ARCH}-${VERSION}.tar.zst" "oci://${REGISTRY}/packages"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zarf-package-${{ matrix.arch }}
+          path: build/zarf-package-demo-${{ matrix.arch }}-${{ needs.prepare.outputs.version }}.tar.zst
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release
+    runs-on: ubuntu-latest
+    needs: [prepare, image, chart, zarf]
+    permissions:
+      contents: write
+    env:
+      REGISTRY: ${{ needs.prepare.outputs.registry }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      IMAGE_DIGEST: ${{ needs.image.outputs.digest }}
+      CHART_DIGEST: ${{ needs.chart.outputs.digest }}
+      IDENTITY: https://github.com/${{ github.workflow_ref }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: zarf-package-*
+          merge-multiple: true
+          path: dist
+
+      - name: Checksums and release notes
+        run: |
+          set -euo pipefail
+          cd dist && sha256sum -- *.tar.zst > checksums.txt && cat checksums.txt && cd ..
+          cat > notes.md <<EOF
+          ## What this release contains
+
+          | Artifact | Reference |
+          |---|---|
+          | API image (amd64, arm64) | \`${REGISTRY}/api@${IMAGE_DIGEST}\` |
+          | Helm chart | \`oci://${REGISTRY}/charts/demo@${CHART_DIGEST}\` |
+          | Zarf package, amd64 | \`oci://${REGISTRY}/packages/demo:${VERSION}\` (amd64) and the attached tarball |
+          | Zarf package, arm64 | \`oci://${REGISTRY}/packages/demo:${VERSION}\` (arm64) and the attached tarball |
+
+          Everything above is signed keyless by this repository's release workflow:
+
+          - identity: \`${IDENTITY}\`
+          - issuer: \`https://token.actions.githubusercontent.com\`
+
+          ## Verify the Zarf package (works offline)
+
+          \`\`\`bash
+          zarf package verify zarf-package-demo-amd64-${VERSION}.tar.zst \\
+            --certificate-identity '${IDENTITY}' \\
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          \`\`\`
+
+          Built and tested with Zarf ${ZARF_VERSION}.
+          EOF
+          cat notes.md
+
+      - name: Create release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v2.3.2
+        with:
+          name: v${{ needs.prepare.outputs.version }}
+          body_path: notes.md
+          files: |
+            dist/*.tar.zst
+            dist/checksums.txt

@@ -1,0 +1,32 @@
+# Rendered by the release workflow with `zarf dev template` into zarf.gen.yaml.
+# Every input is pinned by digest: the chart, and the image the chart deploys.
+apiVersion: zarf.dev/v1beta1
+kind: ZarfPackageConfig
+metadata:
+  name: demo
+  description: Demo service, released with signed and verifiable evidence
+  version: "[[ .VERSION ]]"
+  annotations:
+    source: https://github.com/Abhishek-Punhani/zarf-verifiable-release
+components:
+  - name: api
+    charts:
+      - name: demo
+        namespace: demo
+        releaseName: demo
+        oci:
+          url: oci://[[ .REGISTRY ]]/charts/demo
+          ref:
+            digest: "[[ .CHART_DIGEST ]]"
+    images:
+      # Same reference the chart renders, so the Zarf agent can map it to the
+      # in-cluster registry.
+      - name: "[[ .REGISTRY ]]/api@[[ .IMAGE_DIGEST ]]"
+    actions:
+      onDeploy:
+        onSuccess:
+          - wait:
+              cluster:
+                kind: Deployment.v1.apps
+                name: demo-api
+                namespace: demo

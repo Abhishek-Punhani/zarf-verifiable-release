@@ -1,0 +1,7 @@
+apiVersion: v2
+name: demo
+description: Demo service for a verifiable Zarf release
+type: application
+# Set by the release workflow from the tag.
+version: 0.0.0
+appVersion: "0.0.0"
