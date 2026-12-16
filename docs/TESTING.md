@@ -37,13 +37,13 @@ chmod +x $W/zarf_v1.1.0_*_arm64 && cp $W/zarf_v1.1.0_Linux_arm64 $KIT/zarf && $W
 ## 2. Download the release, like a consumer
 
 ```bash
-gh release download v0.1.2 --repo Abhishek-Punhani/zarf-verifiable-release -D $W/release --clobber
+gh release download v0.1.3 --repo Abhishek-Punhani/zarf-verifiable-release -D $W/release --clobber
 ```
 ```bash
 (cd $W/release && shasum -a 256 -c checksums.txt)
 ```
 ```bash
-gh release view v0.1.2 --repo Abhishek-Punhani/zarf-verifiable-release
+gh release view v0.1.3 --repo Abhishek-Punhani/zarf-verifiable-release
 ```
 The release notes list the image and chart digests and the signer identity you're about to check.
 
@@ -52,14 +52,14 @@ The release notes list the image and chart digests and the signer identity you'r
 This runs E1, E2, E3, E6 and E7a–c in `docker run --network none`. It exits non-zero if any check behaves unexpectedly.
 
 ```bash
-hack/offline-verify.sh $W/zarf_v1.1.0_Darwin_arm64 $KIT/zarf $W/release/zarf-package-demo-arm64-0.1.2.tar.zst 'https://github.com/Abhishek-Punhani/zarf-verifiable-release/.github/workflows/release.yml@refs/tags/v0.1.2' $W/offline
+hack/offline-verify.sh $W/zarf_v1.1.0_Darwin_arm64 $KIT/zarf $W/release/zarf-package-demo-arm64-0.1.3.tar.zst 'https://github.com/Abhishek-Punhani/zarf-verifiable-release/.github/workflows/release.yml@refs/tags/v0.1.3' $W/offline
 ```
 Expected: `wget ... Network is unreachable`, then seven lines ending in `[OK]`. E3, the stale trust root, fails with `not enough verified log entries from transparency log: 0 < 1`.
 
 ## 4. Which evidence travels in the package (E9)
 
 ```bash
-hack/evidence-check.sh $W/zarf_v1.1.0_Darwin_arm64 abhishek-punhani/zarf-verifiable-release/api sha256:2a228f63b839e12adbfa7cbb048f11d023f422c9b2ba349668f400e3302ec26f $W/release/zarf-package-demo-arm64-0.1.2.tar.zst $W/e9
+hack/evidence-check.sh $W/zarf_v1.1.0_Darwin_arm64 abhishek-punhani/zarf-verifiable-release/api sha256:3e42951d238dce360c62a79228f73d682fd52de4263ecae528f13f96389f3ddf $W/release/zarf-package-demo-arm64-0.1.3.tar.zst $W/e9
 ```
 Expected:
 - two `application/vnd.dev.sigstore.bundle.v0.3+json` referrers (the image signature and the SLSA provenance), both `MISSING` from the package;
@@ -77,7 +77,7 @@ curl -fL -C - --speed-limit 20000 --speed-time 30 -o $KIT/zarf-init-arm64-v1.1.0
 (cd $KIT && grep ' zarf-init-arm64-v1.1.0.tar.zst$' $W/checksums.txt | shasum -a 256 -c -)
 ```
 ```bash
-cp $W/release/zarf-package-demo-arm64-0.1.2.tar.zst $KIT/
+cp $W/release/zarf-package-demo-arm64-0.1.3.tar.zst $KIT/
 ```
 
 Create the cluster, cut it off from the internet, and prove it. If an earlier run is still up, run `hack/airgap-cluster.sh down` first.
@@ -93,7 +93,7 @@ hack/airgap-cluster.sh zarf $KIT init /kit/zarf-init-arm64-v1.1.0.tar.zst --conf
 
 Deploy the release, verifying this repo's signature:
 ```bash
-hack/airgap-cluster.sh zarf $KIT package deploy /kit/zarf-package-demo-arm64-0.1.2.tar.zst --confirm --verify --certificate-identity 'https://github.com/Abhishek-Punhani/zarf-verifiable-release/.github/workflows/release.yml@refs/tags/v0.1.2' --certificate-oidc-issuer https://token.actions.githubusercontent.com
+hack/airgap-cluster.sh zarf $KIT package deploy /kit/zarf-package-demo-arm64-0.1.3.tar.zst --confirm --verify --certificate-identity 'https://github.com/Abhishek-Punhani/zarf-verifiable-release/.github/workflows/release.yml@refs/tags/v0.1.3' --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 Check the result:
@@ -104,18 +104,18 @@ kubectl --context kind-zvr-airgap -n demo get pods -o jsonpath='{.items[0].spec.
 kubectl --context kind-zvr-airgap -n demo get --raw '/api/v1/namespaces/demo/services/demo-api:http/proxy/'
 ```
 Expected:
-- the image is `127.0.0.1:31999/abhishek-punhani/zarf-verifiable-release/api@sha256:2a228f63…`, the in-cluster registry with the same digest as the release;
-- the app answers `{"hits":1,"service":"api","version":"0.1.2"}`.
+- the image is `127.0.0.1:31999/abhishek-punhani/zarf-verifiable-release/api@sha256:3e42951d…`, the in-cluster registry with the same digest as the release;
+- the app answers `{"hits":1,"service":"api","version":"0.1.3"}`.
 
 ## 6. Leave things out (ablation)
 
 No signer policy: the default mode continues with only a warning.
 ```bash
-hack/airgap-cluster.sh zarf $KIT package inspect definition /kit/zarf-package-demo-arm64-0.1.2.tar.zst
+hack/airgap-cluster.sh zarf $KIT package inspect definition /kit/zarf-package-demo-arm64-0.1.3.tar.zst
 ```
 No signer policy with `--verify=always`: it stops.
 ```bash
-hack/airgap-cluster.sh zarf $KIT package inspect definition /kit/zarf-package-demo-arm64-0.1.2.tar.zst --verify=always
+hack/airgap-cluster.sh zarf $KIT package inspect definition /kit/zarf-package-demo-arm64-0.1.3.tar.zst --verify=always
 ```
 
 ## 7. Clean up

@@ -23,3 +23,7 @@ The release workflow signs everything itself, so every certificate names `releas
 - `zarf.tpl.yaml`: Zarf package definition (v1beta1), rendered at release time with `zarf dev template`
 - `results/`: what was tested, with the exact commands and output
 - `docs/TESTING.md`: run it yourself, end to end (verify offline, then deploy into an air-gapped cluster)
+
+## Release history note
+
+Use v0.1.3 or later. v0.1.0 to v0.1.2 were signed before a rewrite of commit messages (the code didn't change). So their signing certificates and provenance name commits (`2aba504`, `287d780`, `5be2e10`) that are no longer in the branch history. Their signer identity still verifies. The results in `results/` were measured on v0.1.1 and v0.1.2. v0.1.3 behaves the same (see `docs/TESTING.md`).
