@@ -22,3 +22,4 @@ The release workflow signs everything itself, so every certificate names `releas
 - `chart/demo/`: Helm chart; refuses to render without an image digest
 - `zarf.tpl.yaml`: Zarf package definition (v1beta1), rendered at release time with `zarf dev template`
 - `results/`: what was tested, with the exact commands and output
+- `docs/TESTING.md`: run it yourself, end to end (verify offline, then deploy into an air-gapped cluster)
